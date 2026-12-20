@@ -36,6 +36,14 @@
             .url = "git+https://github.com/bedrock-zenith/raknet#da4dfa28dadcd973057cc43ca0e049c2f034b95e",
             .hash = "zenith_raknet-0.0.0-rE8G8SKKAgBITvmRsftiBV4DWPMtypO90FbS70vHi5ec",
         },
+        .webrtc = .{
+            .url = "git+https://github.com/zigouat/webrtc#1d9fb9a303e037e2597493cc4bfc69c8becc5593",
+            .hash = "webrtc-0.3.0-I5-xj9HRBwDV1ZH65Krd-9L2sIQLefJxJtTKT5t6MFUv",
+        },
+        .media_protocols = .{
+            .url = "git+https://github.com/zigouat/media-protocols#b6b7a7b16cdf13e9c5bd27adf86bec76282e930b",
+            .hash = "media_protocols-0.3.0-WF_ij0CQCQAJa2kal0Ah2VdnmVc9RTkFmrRqxRaxl1zM",
+        },
     },
     .paths = .{
         "build.zig",

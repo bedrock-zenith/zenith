@@ -8,6 +8,10 @@ pub fn build(b: *std.Build) void {
     const diagnostics = addModule("diagnostics", b, target, test_step, &.{});
     const mini_rtc = addModule("mini-rtc", b, target, test_step, &.{.{ .name = "diagnostics", .module = diagnostics }});
     const auth = addModule("auth", b, target, test_step, &.{});
+
+    const webrtc = b.dependency("webrtc", .{ .target = target, .optimize = optimize });
+    const protocols = b.dependency("media_protocols", .{ .target = target, .optimize = optimize });
+
     {
         // main executable
         const exe = b.addExecutable(.{
@@ -19,7 +23,9 @@ pub fn build(b: *std.Build) void {
                 .imports = &.{
                     .{ .name = "mini-rtc", .module = mini_rtc },
                     .{ .name = "auth", .module = auth },
-                    //.{ .name = "diagnostics", .module = diagnostics },
+                    .{ .name = "rtp", .module = protocols.module("rtp") },
+                    .{ .name = "webrtc", .module = webrtc.module("webrtc") },
+                    .{ .name = "ice", .module = protocols.module("ice") },
                 },
             }),
         });
