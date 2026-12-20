@@ -13,9 +13,9 @@ pub fn Monitor(comptime enum_kind: type) type {
         mutex: std.atomic.Mutex = .unlocked,
         data: Data = std.mem.zeroInit(Data, .{}),
 
-        pub fn track(self: *@This(), kind: enum_kind) void {
+        pub fn track(self: *@This(), comptime kind: enum_kind) void {
             const value: *std.atomic.Value(u64) = &@field(self.data, @tagName(kind));
-            value.fetchAdd(1, .unordered);
+            _ = value.fetchAdd(1, .monotonic);
         }
     };
 }

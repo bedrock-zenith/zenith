@@ -13,7 +13,6 @@ pub fn feed(self: *@This(), buffer: []const u8) void {
 pub fn next(self: *@This()) error{ UnexpectedToken, EndOfBuffer }!Token {
     while (true) switch (self.state) {
         .identity_character => {
-            // Skip empty lines or leading CR/LF
             while (self.index < self.buffer.len and (self.buffer[self.index] == '\r' or self.buffer[self.index] == '\n')) {
                 self.index += 1;
             }
@@ -33,7 +32,6 @@ pub fn next(self: *@This()) error{ UnexpectedToken, EndOfBuffer }!Token {
                         self.state = .sentinel_r;
                         break;
                     },
-                    // Specs say it should always be CRLF, but it's good practice to handle only LF new lines
                     '\n' => {
                         self.state = .sentinel_n;
                         break;

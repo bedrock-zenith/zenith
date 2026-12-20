@@ -8,6 +8,7 @@ pub fn build(b: *std.Build) void {
     const diagnostics = addModule("diagnostics", b, target, test_step, &.{});
     const mini_rtc = addModule("mini-rtc", b, target, test_step, &.{.{ .name = "diagnostics", .module = diagnostics }});
     const auth = addModule("auth", b, target, test_step, &.{});
+
     {
         // main executable
         const exe = b.addExecutable(.{
@@ -19,7 +20,6 @@ pub fn build(b: *std.Build) void {
                 .imports = &.{
                     .{ .name = "mini-rtc", .module = mini_rtc },
                     .{ .name = "auth", .module = auth },
-                    //.{ .name = "diagnostics", .module = diagnostics },
                 },
             }),
         });
