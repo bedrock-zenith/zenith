@@ -2,18 +2,17 @@ const std = @import("std");
 const Io = std.Io;
 
 const webrtc = @import("mini-rtc");
-const Jwt = @import("auth");
+const nethernet = @import("nethernet");
 
 pub const ServerContext = struct {
     io: Io,
+    allocator: std.mem.Allocator,
     operator_kp: std.crypto.sign.ecdsa.EcdsaP384Sha384.KeyPair,
-    dtls_cert: webrtc.dtls.SelfSignedCert,
-    udp4_port: u16,
-    udp6_port: u16,
-    host_ips: []const []const u8,
+    sessions_mu: Io.Mutex = .init,
+    sessions: std.ArrayList(*nethernet.PeerSession) = .empty,
 };
 
-pub fn listen(ctx: *const ServerContext, ip: std.Io.net.IpAddress) !void {
+pub fn listen(ctx: *ServerContext, ip: std.Io.net.IpAddress) !void {
     var server = try Io.net.IpAddress.listen(&ip, ctx.io, .{});
     var read_buffer: [65536]u8 = undefined;
     var write_buffer: [65536]u8 = undefined;
@@ -79,7 +78,34 @@ pub const Motd = struct {
     gameType: u32,
 };
 
-pub fn handle(ctx: *const ServerContext, web_server: *std.http.Server) !void {
+fn onGamePacket(session: *nethernet.PeerSession, reliability: nethernet.Reliability, packet: []const u8) void {
+    _ = session;
+    if (nethernet.bedrock.RequestNetworkSettingsPacket.parse(packet)) |req| {
+        std.log.info(
+            "RequestNetworkSettingsPacket ({s}): protocol={d} (id={d}, zigzag={d}, raw=0x{x})",
+            .{
+                reliability.label(),
+                req.protocol_version,
+                req.header.packet_id,
+                req.header.zigzag,
+                req.header.raw,
+            },
+        );
+        return;
+    } else |_| {}
+
+    const preview_len = @min(packet.len, 32);
+    std.log.info(
+        "Bedrock game packet received ({s}, {d} bytes): {x}",
+        .{ reliability.label(), packet.len, packet[0..preview_len] },
+    );
+}
+
+fn onPeerStateChange(_: *nethernet.PeerSession, state: webrtc.rtc.rtcState) void {
+    std.log.info("NetherNet peer state changed: {d}", .{state});
+}
+
+pub fn handle(ctx: *ServerContext, web_server: *std.http.Server) !void {
     var request = try web_server.receiveHead();
     std.log.info("url: {s}, method: {}", .{ request.head.target, request.head.method });
 
@@ -103,65 +129,29 @@ pub fn handle(ctx: *const ServerContext, web_server: *std.http.Server) !void {
             defer arena.deinit();
             const allocator = arena.allocator();
 
-            var tokenizer: webrtc.SessionDescription.SdpTokenizer = .{ .buffer = buffer };
-            const client_sdp: webrtc.SessionDescription = try .parseLeaky(&tokenizer, allocator);
-            std.log.info("{any}", .{&client_sdp});
+            const session = try nethernet.PeerSession.createServer(ctx.allocator, ctx.io, .{});
+            errdefer session.destroy();
+            session.on_packet = onGamePacket;
+            session.on_state_change = onPeerStateChange;
 
-            if (client_sdp.identity) |id| {
-                var seperator = std.mem.splitScalar(u8, id, '.');
-                while (seperator.next()) |chunk| {
-                    var bfs: [2048]u8 = undefined;
-                    const decoder: std.base64.Base64Decoder = .init(std.base64.url_safe_alphabet_chars, null);
-                    if (decoder.calcSizeForSlice(chunk)) |sz| {
-                        if (sz <= bfs.len) {
-                            const slice = bfs[0..sz];
-                            decoder.decode(slice, chunk) catch continue;
-                            std.log.warn("{s}", .{slice});
-                        }
-                    } else |_| {}
-                }
-            }
+            const now = Io.Clock.Timestamp.now(ctx.io, .real).raw.toSeconds();
+            const local_id = try webrtc.identity.LocalIdentity.initSelfSigned(
+                allocator,
+                ctx.operator_kp,
+                "https://authorization.franchise.minecraft-services.net/",
+                now,
+            );
 
-            const fp = ctx.dtls_cert.fingerprintAttr();
-            const identity_b64 = try buildIdentityAssertion(ctx, fp, allocator);
+            const answer_sdp = try session.acceptOffer(allocator, buffer, local_id, .{
+                .self_signed = false,
+                .require_identity = false,
+                .now_seconds = now,
+            });
 
-            const candidates = try allocator.alloc(webrtc.SessionDescription.IceCandidate, ctx.host_ips.len);
-            for (ctx.host_ips, 0..) |host_ip, i| {
-                const is_ip6 = std.mem.indexOfScalar(u8, host_ip, ':') != null;
-                candidates[i] = .{
-                    .foundation = "1",
-                    .component_id = .rtp,
-                    .transport = .udp,
-                    .priority = 2130706431 - @as(u32, @intCast(i)),
-                    .ip = host_ip,
-                    .port = if (is_ip6) ctx.udp6_port else ctx.udp4_port,
-                    .candidate_type = .host,
-                };
-            }
+            ctx.sessions_mu.lockUncancelable(ctx.io);
+            defer ctx.sessions_mu.unlock(ctx.io);
+            try ctx.sessions.append(ctx.allocator, session);
 
-            const answer: webrtc.SessionDescription = .{
-                .session_id = 987654321,
-                .identity = identity_b64,
-                .ice_lite = true,
-                .media_descriptors = .{
-                    .@"webrtc-datachannel" = .{
-                        .port = 9,
-                        .ice_ufrag = "zen1",
-                        .ice_pwd = "zenithTestIcePassword123",
-                        .ice_option = .trickle,
-                        .fingerprint = fp,
-                        .setup = .passive,
-                        .m_id = 0,
-                        .sctp_port = 5000,
-                        .max_message_size = webrtc.SessionDescription.MAX_MESSAGE_SIZE,
-                        .ice_candidates = candidates,
-                    },
-                },
-            };
-
-            var writer: std.Io.Writer.Allocating = .init(allocator);
-            try answer.print(&writer.writer);
-            const answer_sdp = writer.written();
             std.log.warn("SDP Answer:\n{s}", .{answer_sdp});
 
             try request.respond(answer_sdp, .{
@@ -211,153 +201,22 @@ pub fn handle(ctx: *const ServerContext, web_server: *std.http.Server) !void {
     });
 }
 
-fn buildIdentityAssertion(
-    ctx: *const ServerContext,
-    fp: webrtc.SessionDescription.Fingerprint,
-    allocator: std.mem.Allocator,
-) ![]const u8 {
-    // 1. Canonical JSON for a=fingerprint lines.
-    var fp_buf: [256]u8 = undefined;
-    var fp_w: std.Io.Writer = .fixed(&fp_buf);
-    try fp.print(&fp_w);
-    const fp_text = fp_w.buffered();
-    const space_idx = std.mem.indexOfScalar(u8, fp_text, ' ') orelse return error.InvalidFingerprint;
-    const fp_alg = fp_text[0..space_idx];
-    const fp_digest = fp_text[space_idx + 1 ..];
-
-    const canonical_fp = try std.json.Stringify.valueAlloc(allocator, .{
-        .fingerprint = &[_]struct {
-            algorithm: []const u8,
-            digest: []const u8,
-        }{.{
-            .algorithm = fp_alg,
-            .digest = fp_digest,
-        }},
-    }, .{});
-
-    // 2. Detached JWS over canonical fingerprint JSON.
-    const fp_jws_msg: Jwt = .{
-        .header = .{ .alg = .ES384 },
-        .payload = canonical_fp,
-    };
-    var fp_jws_buf: [512]u8 = undefined;
-    const fingerprints_jws = try fp_jws_msg.signDetached(.{ .es384 = ctx.operator_kp }, &fp_jws_buf);
-
-    // 3. Server identity JWT with embedded JWK `cpk`, self-signed with operator_kp.
-    const coords = ctx.operator_kp.public_key.p.affineCoordinates();
-    const x_bytes = coords.x.toBytes(.big);
-    const y_bytes = coords.y.toBytes(.big);
-    var x_b64_buf: [64]u8 = undefined;
-    var y_b64_buf: [64]u8 = undefined;
-    const x_b64 = std.base64.url_safe_no_pad.Encoder.encode(&x_b64_buf, &x_bytes);
-    const y_b64 = std.base64.url_safe_no_pad.Encoder.encode(&y_b64_buf, &y_bytes);
-
-    const now = Io.Clock.Timestamp.now(ctx.io, .real).raw.toSeconds();
-    const jwt_payload = try std.json.Stringify.valueAlloc(allocator, .{
-        .iss = "zenith",
-        .iat = now,
-        .exp = now + 86400,
-        .cpk = .{
-            .kty = "EC",
-            .crv = "P-384",
-            .x = x_b64,
-            .y = y_b64,
-        },
-    }, .{});
-
-    const id_jwt: Jwt = .{
-        .header = .{ .alg = .ES384, .typ = "JWT" },
-        .payload = jwt_payload,
-    };
-    var jwt_buf: [1024]u8 = undefined;
-    const token = try id_jwt.sign(.{ .es384 = ctx.operator_kp }, &jwt_buf);
-
-    // 4. Inner assertion JSON string & outer identity envelope.
-    const assertion_json = try std.json.Stringify.valueAlloc(allocator, .{
-        .fingerprints = fingerprints_jws,
-        .token = token,
-    }, .{});
-    const envelope_json = try std.json.Stringify.valueAlloc(allocator, .{
-        .assertion = assertion_json,
-        .idp = .{
-            .domain = "https://authorization.franchise.minecraft-services.net/",
-            .protocol = "default",
-        },
-    }, .{});
-
-    const out = try allocator.alloc(u8, std.base64.standard.Encoder.calcSize(envelope_json.len));
-    return std.base64.standard.Encoder.encode(out, envelope_json);
-}
-
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const allocator = std.heap.smp_allocator;
 
-    var writer = std.Io.File.stdout().writerStreaming(io, &.{});
-    var interface = &writer.interface;
+    webrtc.rtc.rtcInitLogger(webrtc.rtc.RTC_LOG_INFO, null);
 
-    var host_ips: std.ArrayList([]const u8) = .empty;
-    try host_ips.append(allocator, "127.0.0.1");
-    {
-        var buffer: [16384]u8 align(8) = undefined;
-        var iter: webrtc.native.Iterator = try .init(&buffer, .{});
-        defer iter.deinit();
-
-        while (iter.nextEx()) |ip| {
-            try interface.print("ip: {} ", .{ip.kind});
-            _ = try ip.address.format(interface);
-            _ = try interface.write("\n");
-
-            switch (ip.address) {
-                .ip4 => |addr| {
-                    const b = addr.bytes;
-                    const ip_str = try std.fmt.allocPrint(allocator, "{d}.{d}.{d}.{d}", .{ b[0], b[1], b[2], b[3] });
-                    try host_ips.append(allocator, ip_str);
-                },
-                .ip6 => |addr| {
-                    // Format bare IPv6 address without port or brackets for SDP candidate.
-                    var addr_copy = addr;
-                    addr_copy.port = 0;
-                    const ip_str = try std.fmt.allocPrint(allocator, "{f}", .{addr_copy});
-                    // Strip trailing ":0" if Ip6Address.format includes port.
-                    const bare = if (std.mem.endsWith(u8, ip_str, ":0")) ip_str[0 .. ip_str.len - 2] else ip_str;
-                    const trimmed = if (bare.len >= 2 and bare[0] == '[' and bare[bare.len - 1] == ']')
-                        bare[1 .. bare.len - 1]
-                    else
-                        bare;
-                    try host_ips.append(allocator, trimmed);
-                },
-            }
-        }
+    var ctx: ServerContext = .{
+        .io = io,
+        .allocator = allocator,
+        .operator_kp = std.crypto.sign.ecdsa.EcdsaP384Sha384.KeyPair.generate(io),
+    };
+    defer {
+        for (ctx.sessions.items) |s| s.destroy();
+        ctx.sessions.deinit(allocator);
     }
 
-    const udp4_port: u16 = 19134;
-    const udp4_addr: Io.net.IpAddress = .{ .ip4 = .{ .bytes = .{ 0, 0, 0, 0 }, .port = udp4_port } };
-    const udp4_socket = try Io.net.IpAddress.bind(&udp4_addr, io, .{ .mode = .dgram, .protocol = .udp });
-    std.log.info("UDP4 ICE socket listening on 0.0.0.0:{d}", .{udp4_port});
-
-    const udp6_port: u16 = 19135;
-    const udp6_addr: Io.net.IpAddress = .{ .ip6 = try .parse("0::", udp6_port) };
-    const udp6_socket = try Io.net.IpAddress.bind(&udp6_addr, io, .{ .mode = .dgram, .protocol = .udp, .ip6_only = true });
-    std.log.info("UDP6 ICE socket listening on [::]:{d}", .{udp6_port});
-
-    const ctx: ServerContext = .{
-        .io = io,
-        .operator_kp = std.crypto.sign.ecdsa.EcdsaP384Sha384.KeyPair.generate(io),
-        .dtls_cert = try webrtc.dtls.SelfSignedCert.generate(io),
-        .udp4_port = udp4_port,
-        .udp6_port = udp6_port,
-        .host_ips = host_ips.items,
-    };
-
-    var udp4_task = io.async(listenUdp, .{ io, udp4_socket });
-    defer udp4_task.cancel(io) catch {};
-
-    var udp6_task = io.async(listenUdp, .{ io, udp6_socket });
-    defer udp6_task.cancel(io) catch {};
-
     var task = io.async(listen, .{ &ctx, std.Io.net.IpAddress{ .ip6 = try .parse("0::", 19133) } });
-    //errdefer task.cancel(io) catch {};
-
     try task.await(io);
 }

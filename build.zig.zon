@@ -36,6 +36,21 @@
             .url = "git+https://github.com/bedrock-zenith/raknet#da4dfa28dadcd973057cc43ca0e049c2f034b95e",
             .hash = "zenith_raknet-0.0.0-rE8G8SKKAgBITvmRsftiBV4DWPMtypO90FbS70vHi5ec",
         },
+        .mbedtls = .{
+            .path = "zig-pkg/mbedtls-3.6.6-E4NUR4cWAACCHFSwZ5urTBPK4A6EZlm3pSUjfg4c3QAw",
+        },
+        .libdatachannel = .{
+            .path = "zig-pkg/N-V-__8AAOK7OwM1zTSTG1v5w7QbpIn3OQlZA6mYb4wfpaom",
+        },
+        .libjuice = .{
+            .path = "zig-pkg/N-V-__8AAJGwCADzTSKDAKd-wPxTdYyujCjxe8Pz6JKCHFtg",
+        },
+        .usrsctp = .{
+            .path = "zig-pkg/N-V-__8AAMF5WAB0DZtdetnAFUou6-gzY24-KlpXGhcURLDt",
+        },
+        .plog = .{
+            .path = "zig-pkg/N-V-__8AAHtdDQDis4xbVP81BKAWxzs139lkmIgHT9HpIdfP",
+        },
     },
     .paths = .{
         "build.zig",
